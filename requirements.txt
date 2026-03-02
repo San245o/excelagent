@@ -1,0 +1,8 @@
+streamlit==1.41.1
+pandas==2.2.3
+openpyxl==3.1.5
+plotly==5.24.1
+matplotlib==3.9.3
+google-genai==1.5.0
+python-dotenv==1.0.1
+xlsxwriter==3.2.0

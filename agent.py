@@ -1,0 +1,133 @@
+"""
+Gemini AI agent module.
+Sends the user's natural-language request together with the DataFrame schema
+to Google Gemini (gemini-2.0-flash) and returns executable Python code.
+"""
+
+import asyncio
+from typing import List, Optional
+
+from google import genai
+from google.genai import types
+import pandas as pd
+
+
+def _ensure_event_loop():
+    """Ensure there is a running event loop in the current thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+SYSTEM_PROMPT = """\
+You are an expert Python data analyst assistant embedded inside a Streamlit app.
+The user has uploaded an Excel/CSV file which is available as a pandas DataFrame
+called `df`.
+
+Your job:
+1. Read the user's natural-language instruction.
+2. Produce ONLY valid Python code (no markdown fences, no explanation).
+3. The code must operate on the `df` variable and update it IN PLACE when the
+   user asks to add/rename/delete columns or transform data.
+4. For visualizations, create a Plotly figure stored in a variable called `fig`.
+   - Use plotly.express (imported as `px`) or plotly.graph_objects (imported as `go`).
+   - Always give charts a clear title.
+5. If the user asks to print/show something, use `print()`.
+6. NEVER import pandas, plotly, or matplotlib — they are already imported as
+   `pd`, `px`, `go`, and `plt`.
+7. NEVER call `st.` anything — you are not in a Streamlit context.
+8. NEVER read/write files — all data is in `df`.
+9. Keep the code concise and correct.
+
+CRITICAL RULES:
+- You MUST use ONLY the EXACT column names provided in the schema below.
+  Do NOT guess, abbreviate, or invent column names. Copy them character-for-character.
+- Before using any column, verify it exists in the provided column list.
+- If the user refers to a column ambiguously, pick the closest matching column
+  from the schema and use its EXACT name.
+- When dropping or filtering columns, always check `df.columns` first.
+"""
+
+
+def build_schema_description(df: pd.DataFrame) -> str:
+    """Return a compact text description of the DataFrame schema."""
+    lines = [f"Shape: {df.shape[0]} rows × {df.shape[1]} columns", ""]
+    lines.append("Columns:")
+    for col in df.columns:
+        dtype = df[col].dtype
+        non_null = df[col].notna().sum()
+        sample_vals = df[col].dropna().head(3).tolist()
+        lines.append(
+            f"  - {col} (dtype={dtype}, non_null={non_null}, "
+            f"sample={sample_vals})"
+        )
+    lines.append("")
+    lines.append(f"First 3 rows:\n{df.head(3).to_string()}")
+    return "\n".join(lines)
+
+
+def ask_gemini(
+    user_query: str,
+    df: pd.DataFrame,
+    api_key: str,
+    conversation_history: Optional[List] = None,
+) -> str:
+    """
+    Send the user query + DataFrame schema to Gemini and return Python code.
+
+    Parameters
+    ----------
+    user_query : str
+        The natural-language instruction from the user.
+    df : pd.DataFrame
+        The current working DataFrame (used only for schema extraction).
+    api_key : str
+        Google AI API key.
+    conversation_history : list or None
+        Previous messages for multi-turn context.
+
+    Returns
+    -------
+    str
+        Python source code to be executed in the sandbox.
+    """
+    _ensure_event_loop()
+    client = genai.Client(api_key=api_key)
+
+    schema_text = build_schema_description(df)
+
+    user_message = (
+        f"## Current DataFrame\n{schema_text}\n\n"
+        f"## User Request\n{user_query}"
+    )
+
+    # Build messages list
+    messages = []
+    if conversation_history:
+        messages.extend(conversation_history)
+    messages.append({"role": "user", "parts": [{"text": user_message}]})
+
+    response = client.models.generate_content(
+        model="gemini-2.5-flash-lite",
+        contents=messages,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            temperature=0.1,
+            max_output_tokens=4096,
+        ),
+    )
+
+    code = response.text.strip()
+
+    # Strip markdown code fences if the model wraps them anyway
+    if code.startswith("```"):
+        lines = code.split("\n")
+        # Remove first and last fence lines
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        code = "\n".join(lines)
+
+    return code
