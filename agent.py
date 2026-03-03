@@ -54,9 +54,10 @@ def build_schema_description(df: pd.DataFrame) -> str:
     """Return a compact text description of the DataFrame schema."""
     lines = [f"Shape: {df.shape[0]} rows × {df.shape[1]} columns", ""]
     lines.append("Columns:")
+    counts = df.count()
     for col in df.columns:
         dtype = df[col].dtype
-        non_null = df[col].notna().sum()
+        non_null = counts[col]
         sample_vals = df[col].dropna().head(3).tolist()
         lines.append(
             f"  - {col} (dtype={dtype}, non_null={non_null}, "
