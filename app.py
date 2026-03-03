@@ -73,8 +73,10 @@ with st.sidebar:
         file_changed = (st.session_state.file_name != uploaded_file.name)
         if file_changed:
             # Read the file
-            if uploaded_file.name.endswith(".csv"):
+            if uploaded_file.name.lower().endswith(".csv"):
                 df = pd.read_csv(uploaded_file)
+            elif uploaded_file.name.lower().endswith(".xls"):
+                df = pd.read_excel(uploaded_file, engine="xlrd")
             else:
                 df = pd.read_excel(uploaded_file, engine="openpyxl")
 
