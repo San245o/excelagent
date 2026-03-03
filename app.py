@@ -11,7 +11,7 @@ import io
 import os
 from dotenv import load_dotenv
 
-from agent import ask_gemini
+from agent import ask_gemini, list_gemini_models
 from sandbox import execute_in_sandbox
 
 load_dotenv()
@@ -45,10 +45,16 @@ defaults = {
     "chat_history": [],       # list of {"role", "content", ...}
     "gemini_history": [],     # raw Gemini message dicts for multi-turn
     "file_name": None,
+    "selected_model": "gemini-2.5-flash",
 }
 for key, val in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = val
+
+
+@st.cache_data(show_spinner=False, ttl=600)
+def get_available_gemini_models(api_key: str):
+    return list_gemini_models(api_key)
 
 
 # ── Sidebar ──────────────────────────────────────────────────────────────────
@@ -61,6 +67,23 @@ with st.sidebar:
         value=os.getenv("GEMINI_API_KEY", ""),
         type="password",
         help="Your Google AI API key for Gemini.",
+    )
+
+    allowed_models = [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3-flash",
+        "gemini-3-flash-lite",
+    ]
+
+    if st.session_state.selected_model not in allowed_models:
+        st.session_state.selected_model = allowed_models[0]
+
+    st.session_state.selected_model = st.selectbox(
+        "Gemini Model",
+        options=allowed_models,
+        index=allowed_models.index(st.session_state.selected_model),
+        help="Choose which Gemini model to use for code generation.",
     )
 
     uploaded_file = st.file_uploader(
@@ -149,8 +172,8 @@ for msg in st.session_state.chat_history:
 
         # Show stdout
         if msg.get("stdout"):
-            with st.expander("📝 Output"):
-                st.text(msg["stdout"])
+            st.markdown("**📝 Output**")
+            st.markdown(msg["stdout"])
 
         # Show data snapshot after modification
         if msg.get("data_snapshot") is not None:
@@ -188,6 +211,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
                     user_query=prompt,
                     df=st.session_state.working_df,
                     api_key=api_key,
+                    model_name=st.session_state.selected_model,
                     conversation_history=st.session_state.gemini_history,
                 )
             except Exception as e:
@@ -221,6 +245,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
                         user_query=retry_prompt,
                         df=st.session_state.working_df,
                         api_key=api_key,
+                        model_name=st.session_state.selected_model,
                         conversation_history=st.session_state.gemini_history,
                     )
                 except Exception:
@@ -282,8 +307,8 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
             data_was_changed = bool(added_cols or removed_cols or changed_cols or old_shape != new_shape)
 
             if result.stdout.strip():
-                with st.expander("📝 Output"):
-                    st.text(result.stdout)
+                st.markdown("**📝 Output**")
+                st.markdown(result.stdout)
 
             # Show data snapshot for data modifications
             if data_was_changed:

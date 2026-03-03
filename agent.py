@@ -33,7 +33,23 @@ Your job:
 4. For visualizations, create a Plotly figure stored in a variable called `fig`.
    - Use plotly.express (imported as `px`) or plotly.graph_objects (imported as `go`).
    - Always give charts a clear title.
-5. If the user asks to print/show something, use `print()`.
+5. If the user asks to print/show something, use `print()` with NICELY FORMATTED output:
+   - For a list of items (e.g. column values, names), print each item on its own line
+     prefixed with '- ' so it renders as markdown bullet points.
+     Example: print('\n'.join(f'- {v}' for v in my_list))
+   - For a single row or record, print a markdown table with a header row and
+     a separator row, then the data row.
+     Example:
+       row = df.iloc[0]
+       header = '| ' + ' | '.join(str(c) for c in row.index) + ' |'
+       sep    = '| ' + ' | '.join(['---'] * len(row)) + ' |'
+       vals   = '| ' + ' | '.join(str(v) for v in row.values) + ' |'
+       print(header + '\n' + sep + '\n' + vals)
+   - For multiple rows (e.g. a filtered subset), print a markdown table:
+       subset = df[some_condition]
+       print(subset.to_markdown(index=False))
+   - For a simple scalar value, print a short label and the value on one line.
+   - NEVER print raw Python list/dict repr such as ['a', 'b', 'c'].
 6. NEVER import pandas, plotly, or matplotlib — they are already imported as
    `pd`, `px`, `go`, and `plt`.
 7. NEVER call `st.` anything — you are not in a Streamlit context.
@@ -71,6 +87,7 @@ def ask_gemini(
     user_query: str,
     df: pd.DataFrame,
     api_key: str,
+    model_name: str = "gemini-2.5-flash",
     conversation_history: Optional[List] = None,
 ) -> str:
     """
@@ -109,7 +126,7 @@ def ask_gemini(
     messages.append({"role": "user", "parts": [{"text": user_message}]})
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash-lite",
+        model=model_name,
         contents=messages,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
@@ -131,3 +148,28 @@ def ask_gemini(
         code = "\n".join(lines)
 
     return code
+
+
+def list_gemini_models(api_key: str) -> List[str]:
+    """Return available Gemini model IDs that support text generation."""
+    _ensure_event_loop()
+    client = genai.Client(api_key=api_key)
+
+    available = []
+    for model in client.models.list():
+        model_name = getattr(model, "name", "")
+        if model_name.startswith("models/"):
+            model_name = model_name.replace("models/", "", 1)
+
+        supported_methods = getattr(model, "supported_actions", None)
+        if supported_methods is None:
+            supported_methods = getattr(model, "supported_generation_methods", [])
+
+        supports_generate = any(
+            method in ("generateContent", "generate_content")
+            for method in supported_methods
+        )
+        if supports_generate and model_name.startswith("gemini"):
+            available.append(model_name)
+
+    return sorted(set(available))
