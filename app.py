@@ -257,13 +257,32 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
             # Detect value changes in shared columns
             shared_cols = old_cols & new_cols
             changed_cols = []
-            for col in shared_cols:
-                if col in old_df.columns and col in new_df.columns:
-                    try:
-                        if not old_df[col].equals(new_df[col]):
-                            changed_cols.append(col)
-                    except Exception:
+
+            try:
+                if old_df.equals(new_df):
+                    # Fast path: dataframes are exactly identical
+                    pass
+                else:
+                    shared_cols_list = list(shared_cols)
+                    if old_df[shared_cols_list].equals(new_df[shared_cols_list]):
+                        # Fast path: shared columns are identical (e.g. only columns added/removed)
                         pass
+                    else:
+                        for col in shared_cols_list:
+                            try:
+                                if not old_df[col].equals(new_df[col]):
+                                    changed_cols.append(col)
+                            except Exception:
+                                pass
+            except Exception:
+                # Fallback to safe iteration if fast paths fail
+                for col in shared_cols:
+                    if col in old_df.columns and col in new_df.columns:
+                        try:
+                            if not old_df[col].equals(new_df[col]):
+                                changed_cols.append(col)
+                        except Exception:
+                            pass
 
             # Update working dataframe (original is untouched)
             st.session_state.working_df = new_df
