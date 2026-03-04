@@ -45,7 +45,7 @@ defaults = {
     "chat_history": [],       # list of {"role", "content", ...}
     "gemini_history": [],     # raw Gemini message dicts for multi-turn
     "file_name": None,
-    "selected_model": "gemini-2.5-flash",
+    "selected_model": "gemini-3-flash-preview",
 }
 for key, val in defaults.items():
     if key not in st.session_state:
@@ -70,10 +70,10 @@ with st.sidebar:
     )
 
     allowed_models = [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-3-flash",
-        "gemini-3-flash-lite",
     ]
 
     if st.session_state.selected_model not in allowed_models:

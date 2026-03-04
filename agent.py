@@ -87,7 +87,7 @@ def ask_gemini(
     user_query: str,
     df: pd.DataFrame,
     api_key: str,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3-flash-preview",
     conversation_history: Optional[List] = None,
 ) -> str:
     """
