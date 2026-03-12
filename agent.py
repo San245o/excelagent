@@ -5,7 +5,7 @@ to Google Gemini (gemini-2.0-flash) and returns executable Python code.
 """
 
 import asyncio
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from google import genai
 from google.genai import types
@@ -26,14 +26,20 @@ The user has uploaded an Excel/CSV file which is available as a pandas DataFrame
 called `df`.
 
 Your job:
-1. Read the user's natural-language instruction.
-2. Produce ONLY valid Python code (no markdown fences, no explanation).
-3. The code must operate on the `df` variable and update it IN PLACE when the
+1. **THINK FIRST:** Analyze the user's request and the DataFrame schema.
+   - What transformation or visualization is being requested?
+   - What columns will you use?
+   - What approach is best?
+   Output your reasoning in <thinking> tags before generating code.
+
+2. Read the user's natural-language instruction.
+3. Produce the code section with ONLY valid Python code (no markdown fences).
+4. The code must operate on the `df` variable and update it IN PLACE when the
    user asks to add/rename/delete columns or transform data.
-4. For visualizations, create a Plotly figure stored in a variable called `fig`.
+5. For visualizations, create a Plotly figure stored in a variable called `fig`.
    - Use plotly.express (imported as `px`) or plotly.graph_objects (imported as `go`).
    - Always give charts a clear title.
-5. If the user asks to print/show something, use `print()` with NICELY FORMATTED output:
+6. If the user asks to print/show something, use `print()` with NICELY FORMATTED output:
    - For a list of items (e.g. column values, names), print each item on its own line
      prefixed with '- ' so it renders as markdown bullet points.
      Example: print('\n'.join(f'- {v}' for v in my_list))
@@ -50,11 +56,11 @@ Your job:
        print(subset.to_markdown(index=False))
    - For a simple scalar value, print a short label and the value on one line.
    - NEVER print raw Python list/dict repr such as ['a', 'b', 'c'].
-6. NEVER import pandas, plotly, or matplotlib — they are already imported as
+7. NEVER import pandas, plotly, or matplotlib — they are already imported as
    `pd`, `px`, `go`, and `plt`.
-7. NEVER call `st.` anything — you are not in a Streamlit context.
-8. NEVER read/write files — all data is in `df`.
-9. Keep the code concise and correct.
+8. NEVER call `st.` anything — you are not in a Streamlit context.
+9. NEVER read/write files — all data is in `df`.
+10. Keep the code concise and correct.
 
 CRITICAL RULES:
 - You MUST use ONLY the EXACT column names provided in the schema below.
@@ -63,6 +69,15 @@ CRITICAL RULES:
 - If the user refers to a column ambiguously, pick the closest matching column
   from the schema and use its EXACT name.
 - When dropping or filtering columns, always check `df.columns` first.
+
+RESPONSE FORMAT:
+<thinking>
+Your reasoning about what to do, which columns to use, and your approach.
+</thinking>
+
+<code>
+# Your Python code here
+</code>
 """
 
 
@@ -89,9 +104,9 @@ def ask_gemini(
     api_key: str,
     model_name: str = "gemini-3-flash-preview",
     conversation_history: Optional[List] = None,
-) -> str:
+) -> Tuple[str, str]:
     """
-    Send the user query + DataFrame schema to Gemini and return Python code.
+    Send the user query + DataFrame schema to Gemini and return thinking + code.
 
     Parameters
     ----------
@@ -106,8 +121,8 @@ def ask_gemini(
 
     Returns
     -------
-    str
-        Python source code to be executed in the sandbox.
+    Tuple[str, str]
+        (thinking_text, python_code) tuple.
     """
     _ensure_event_loop()
     client = genai.Client(api_key=api_key)
@@ -135,19 +150,37 @@ def ask_gemini(
         ),
     )
 
-    code = response.text.strip()
+    response_text = response.text.strip()
 
-    # Strip markdown code fences if the model wraps them anyway
+    # Parse <thinking> and <code> blocks
+    thinking = ""
+    code = ""
+    
+    # Extract thinking block
+    if "<thinking>" in response_text and "</thinking>" in response_text:
+        start = response_text.index("<thinking>") + len("<thinking>")
+        end = response_text.index("</thinking>")
+        thinking = response_text[start:end].strip()
+    
+    # Extract code block
+    if "<code>" in response_text and "</code>" in response_text:
+        start = response_text.index("<code>") + len("<code>")
+        end = response_text.index("</code>")
+        code = response_text[start:end].strip()
+    else:
+        # Fallback: if no tags, treat the whole response as code
+        code = response_text
+    
+    # Strip markdown code fences if present
     if code.startswith("```"):
         lines = code.split("\n")
-        # Remove first and last fence lines
         if lines[0].startswith("```"):
             lines = lines[1:]
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         code = "\n".join(lines)
 
-    return code
+    return thinking, code
 
 
 def list_gemini_models(api_key: str) -> List[str]:

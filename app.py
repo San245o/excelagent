@@ -9,12 +9,36 @@ import streamlit as st
 import pandas as pd
 import io
 import os
+import hashlib
 from dotenv import load_dotenv
 
 from agent import ask_gemini, list_gemini_models
 from sandbox import execute_in_sandbox
 
 load_dotenv()
+
+
+# ── Enhanced Markdown Rendering Helper ────────────────────────────────────────
+def render_enhanced_markdown(text: str):
+    """Render markdown with better formatting for code blocks, tables, and lists."""
+    # Ensure proper spacing around elements
+    lines = text.split("\n")
+    enhanced_lines = []
+    
+    for i, line in enumerate(lines):
+        # Add spacing before headers
+        if line.startswith("#") and i > 0 and enhanced_lines[-1].strip():
+            enhanced_lines.append("")
+        # Add spacing around code blocks
+        if line.strip().startswith("```"):
+            if i > 0 and enhanced_lines[-1].strip():
+                enhanced_lines.append("")
+        
+        enhanced_lines.append(line)
+    
+    enhanced_text = "\n".join(enhanced_lines)
+    st.markdown(enhanced_text, unsafe_allow_html=True)
+
 
 # ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -28,11 +52,65 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    /* Chat messages */
     .stChatMessage { max-width: 100%; }
+    
+    /* Dataframe styling */
     .dataframe-container { border: 1px solid #e0e0e0; border-radius: 8px;
         padding: 8px; margin: 8px 0; }
+    
+    /* Expander styling */
     div[data-testid="stExpander"] details summary p {
         font-weight: 600; font-size: 0.9rem; }
+    
+    /* Improved markdown tables */
+    .stMarkdown table {
+        border-collapse: collapse;
+        width: 100%;
+        margin: 12px 0;
+    }
+    .stMarkdown table th {
+        background-color: #f0f2f6;
+        padding: 10px;
+        text-align: left;
+        border: 1px solid #e0e0e0;
+        font-weight: 600;
+    }
+    .stMarkdown table td {
+        padding: 8px 10px;
+        border: 1px solid #e0e0e0;
+    }
+    .stMarkdown table tr:nth-child(even) {
+        background-color: #f9f9f9;
+    }
+    
+    /* Code block styling */
+    .stCodeBlock {
+        border-radius: 6px;
+        margin: 8px 0;
+    }
+    
+    /* Markdown lists */
+    .stMarkdown ul {
+        margin-left: 20px;
+        line-height: 1.8;
+    }
+    .stMarkdown ol {
+        margin-left: 20px;
+        line-height: 1.8;
+    }
+    
+    /* Headings */
+    .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
+        margin-top: 20px;
+        margin-bottom: 12px;
+    }
+    
+    /* Bold and italic */
+    .stMarkdown strong {
+        font-weight: 600;
+        color: #1f77b4;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -45,6 +123,7 @@ defaults = {
     "chat_history": [],       # list of {"role", "content", ...}
     "gemini_history": [],     # raw Gemini message dicts for multi-turn
     "file_name": None,
+    "file_signature": None,
     "selected_model": "gemini-3-flash-preview",
 }
 for key, val in defaults.items():
@@ -55,6 +134,34 @@ for key, val in defaults.items():
 @st.cache_data(show_spinner=False, ttl=600)
 def get_available_gemini_models(api_key: str):
     return list_gemini_models(api_key)
+
+
+def read_uploaded_dataframe(uploaded_file):
+    file_bytes = uploaded_file.getvalue()
+    if not file_bytes:
+        raise ValueError("The uploaded file is empty.")
+
+    file_signature = hashlib.sha256(file_bytes).hexdigest()
+    extension = os.path.splitext(uploaded_file.name.lower())[1]
+
+    if extension == ".csv":
+        last_error = None
+        for encoding in ("utf-8", "utf-8-sig", "cp1252", "latin-1"):
+            try:
+                return pd.read_csv(io.BytesIO(file_bytes), encoding=encoding), file_signature
+            except UnicodeDecodeError as exc:
+                last_error = exc
+        raise ValueError(
+            "The CSV file could not be decoded. Save it as UTF-8 CSV and try again."
+        ) from last_error
+
+    if extension == ".xlsx":
+        return pd.read_excel(io.BytesIO(file_bytes), engine="openpyxl"), file_signature
+
+    if extension == ".xls":
+        return pd.read_excel(io.BytesIO(file_bytes), engine="xlrd"), file_signature
+
+    raise ValueError("Unsupported file type. Please upload a .csv, .xlsx, or .xls file.")
 
 
 # ── Sidebar ──────────────────────────────────────────────────────────────────
@@ -93,25 +200,32 @@ with st.sidebar:
     )
 
     if uploaded_file is not None:
-        file_changed = (st.session_state.file_name != uploaded_file.name)
-        if file_changed:
-            # Read the file
-            if uploaded_file.name.endswith(".csv"):
-                df = pd.read_csv(uploaded_file)
-            else:
-                df = pd.read_excel(uploaded_file, engine="openpyxl")
+        try:
+            file_signature = hashlib.sha256(uploaded_file.getvalue()).hexdigest()
+            file_changed = (st.session_state.file_signature != file_signature)
 
-            st.session_state.original_df = df.copy()
-            st.session_state.working_df = df.copy()
-            st.session_state.file_name = uploaded_file.name
+            if file_changed:
+                df, parsed_signature = read_uploaded_dataframe(uploaded_file)
+                st.session_state.original_df = df.copy()
+                st.session_state.working_df = df.copy()
+                st.session_state.file_name = uploaded_file.name
+                st.session_state.file_signature = parsed_signature
+                st.session_state.chat_history = []
+                st.session_state.gemini_history = []
+
+            st.success(f"Loaded **{st.session_state.file_name}**")
+            st.markdown(
+                f"**Rows:** {st.session_state.working_df.shape[0]}  \n"
+                f"**Columns:** {st.session_state.working_df.shape[1]}"
+            )
+        except Exception as exc:
+            st.session_state.original_df = None
+            st.session_state.working_df = None
+            st.session_state.file_name = None
+            st.session_state.file_signature = None
             st.session_state.chat_history = []
             st.session_state.gemini_history = []
-
-        st.success(f"Loaded **{st.session_state.file_name}**")
-        st.markdown(
-            f"**Rows:** {st.session_state.working_df.shape[0]}  \n"
-            f"**Columns:** {st.session_state.working_df.shape[1]}"
-        )
+            st.error(f"Could not read the uploaded file: {exc}")
 
     st.divider()
 
@@ -165,6 +279,11 @@ for msg in st.session_state.chat_history:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
+        # Show thinking process if present
+        if msg.get("thinking"):
+            with st.expander("💭 Model Thinking"):
+                render_enhanced_markdown(msg["thinking"])
+
         # Show code if present
         if msg.get("code"):
             with st.expander("🔍 Generated Code"):
@@ -173,7 +292,7 @@ for msg in st.session_state.chat_history:
         # Show stdout
         if msg.get("stdout"):
             st.markdown("**📝 Output**")
-            st.markdown(msg["stdout"])
+            render_enhanced_markdown(msg["stdout"])
 
         # Show data snapshot after modification
         if msg.get("data_snapshot") is not None:
@@ -207,7 +326,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
     with st.chat_message("assistant"):
         with st.spinner("🤖 Thinking..."):
             try:
-                code = ask_gemini(
+                thinking, code = ask_gemini(
                     user_query=prompt,
                     df=st.session_state.working_df,
                     api_key=api_key,
@@ -221,6 +340,11 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
                     {"role": "assistant", "content": error_msg, "error": error_msg}
                 )
                 st.stop()
+
+        # Display thinking process if available
+        if thinking:
+            with st.expander("💭 Model Thinking", expanded=False):
+                st.markdown(thinking)
 
         # Execute in sandbox with auto-retry on failure
         max_retries = 2
@@ -241,7 +365,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
                     f"from the schema. Available columns: {list(st.session_state.working_df.columns)}"
                 )
                 try:
-                    code = ask_gemini(
+                    _, code = ask_gemini(
                         user_query=retry_prompt,
                         df=st.session_state.working_df,
                         api_key=api_key,
@@ -259,6 +383,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
         assistant_msg = {
             "role": "assistant",
             "content": "",
+            "thinking": thinking,
             "code": code,
             "stdout": result.stdout,
             "figures_matplotlib": result.figures_matplotlib,
@@ -308,7 +433,7 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
 
             if result.stdout.strip():
                 st.markdown("**📝 Output**")
-                st.markdown(result.stdout)
+                render_enhanced_markdown(result.stdout)
 
             # Show data snapshot for data modifications
             if data_was_changed:
