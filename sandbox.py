@@ -19,6 +19,96 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 
+def _apply_plotly_theme(fig: go.Figure) -> go.Figure:
+    """Apply a consistent dark theme to generated Plotly figures."""
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#050b16",
+        plot_bgcolor="#0b1324",
+        font=dict(color="#e9f1ff"),
+        title_font=dict(color="#f8fbff", size=24),
+        legend=dict(
+            bgcolor="rgba(5, 11, 22, 0.75)",
+            bordercolor="#1f2a44",
+            borderwidth=1,
+            font=dict(color="#e9f1ff"),
+        ),
+        margin=dict(l=24, r=24, t=72, b=36),
+    )
+
+    # Make cartesian axes match the dark palette.
+    fig.update_xaxes(
+        gridcolor="#233250",
+        zerolinecolor="#2a3b60",
+        linecolor="#2a3b60",
+        tickfont=dict(color="#d7e5ff"),
+        title_font=dict(color="#d7e5ff"),
+    )
+    fig.update_yaxes(
+        gridcolor="#233250",
+        zerolinecolor="#2a3b60",
+        linecolor="#2a3b60",
+        tickfont=dict(color="#d7e5ff"),
+        title_font=dict(color="#d7e5ff"),
+    )
+
+    # Remove bright default table styling.
+    fig.update_traces(
+        selector=dict(type="table"),
+        header=dict(
+            fill_color="#11203d",
+            line_color="#2c4268",
+            font=dict(color="#f5f9ff", size=13),
+        ),
+        cells=dict(
+            fill_color="#0a1429",
+            line_color="#2c4268",
+            font=dict(color="#dbe8ff", size=12),
+        ),
+    )
+
+    return fig
+
+
+def _safe_px_scatter(original_scatter, *args, **kwargs):
+    """Wrap px.scatter to sanitize invalid marker-size values (e.g., NaN)."""
+    size_arg = kwargs.get("size")
+    if size_arg is None:
+        return original_scatter(*args, **kwargs)
+
+    # Resolve data_frame passed either positionally or by keyword.
+    data_frame = kwargs.get("data_frame")
+    if data_frame is None and args:
+        possible_df = args[0]
+        if isinstance(possible_df, pd.DataFrame):
+            data_frame = possible_df
+
+    # If size references a DataFrame column name, fill NaN and clamp negative sizes.
+    if isinstance(size_arg, str) and isinstance(data_frame, pd.DataFrame) and size_arg in data_frame.columns:
+        safe_df = data_frame.copy()
+        numeric_size = pd.to_numeric(safe_df[size_arg], errors="coerce").fillna(0)
+        safe_df[size_arg] = numeric_size.clip(lower=0)
+
+        if "data_frame" in kwargs:
+            kwargs["data_frame"] = safe_df
+            return original_scatter(*args, **kwargs)
+
+        if args and isinstance(args[0], pd.DataFrame):
+            new_args = (safe_df, *args[1:])
+            return original_scatter(*new_args, **kwargs)
+
+    # If size is a list/array-like, sanitize values directly.
+    if not isinstance(size_arg, str):
+        try:
+            size_series = pd.to_numeric(pd.Series(size_arg), errors="coerce").fillna(0)
+            kwargs["size"] = size_series.clip(lower=0).tolist()
+        except Exception:
+            # Fall back to original input if sanitization fails.
+            pass
+
+    return original_scatter(*args, **kwargs)
+
+
 class SandboxResult:
     """Container for the result of a sandboxed code execution."""
 
@@ -69,6 +159,9 @@ def execute_in_sandbox(code: str, df: pd.DataFrame) -> SandboxResult:
         "df": df_copy,
     }
 
+    original_scatter = px.scatter
+    px.scatter = lambda *a, **k: _safe_px_scatter(original_scatter, *a, **k)
+
     try:
         exec(compile(code, "<sandbox>", "exec"), sandbox_globals)
 
@@ -90,6 +183,9 @@ def execute_in_sandbox(code: str, df: pd.DataFrame) -> SandboxResult:
         for val in sandbox_globals.values():
             if isinstance(val, go.Figure) and val not in plotly_figs:
                 plotly_figs.append(val)
+
+        # Normalize all plotly figures to a cohesive color scheme.
+        plotly_figs = [_apply_plotly_theme(fig) for fig in plotly_figs]
 
         stdout_val = sys.stdout.getvalue()
         stderr_val = sys.stderr.getvalue()
@@ -132,5 +228,6 @@ def execute_in_sandbox(code: str, df: pd.DataFrame) -> SandboxResult:
             error=err_msg,
         )
     finally:
+        px.scatter = original_scatter
         sys.stdout = old_stdout
         sys.stderr = old_stderr

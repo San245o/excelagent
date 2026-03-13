@@ -10,9 +10,14 @@ import pandas as pd
 import io
 import os
 import hashlib
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ModuleNotFoundError:
+    # Deployment environments may omit python-dotenv; continue without .env loading.
+    def load_dotenv(*_args, **_kwargs):
+        return False
 
-from agent import ask_gemini, list_gemini_models
+from agent import ask_gemini, ask_gemini_for_dashboard, list_gemini_models
 from sandbox import execute_in_sandbox
 
 load_dotenv()
@@ -68,20 +73,34 @@ st.markdown(
         border-collapse: collapse;
         width: 100%;
         margin: 12px 0;
+        background-color: #0b1324;
+        border: 1px solid #2c4268;
+        border-radius: 8px;
+        overflow: hidden;
     }
     .stMarkdown table th {
-        background-color: #f0f2f6;
-        padding: 10px;
+        background-color: #11203d;
+        color: #f5f9ff;
+        padding: 10px 12px;
         text-align: left;
-        border: 1px solid #e0e0e0;
+        border: 1px solid #2c4268;
         font-weight: 600;
+        vertical-align: top;
     }
     .stMarkdown table td {
-        padding: 8px 10px;
-        border: 1px solid #e0e0e0;
+        color: #dbe8ff;
+        padding: 10px 12px;
+        border: 1px solid #2c4268;
+        vertical-align: top;
+        white-space: normal;
+        word-break: break-word;
+        line-height: 1.4;
     }
     .stMarkdown table tr:nth-child(even) {
-        background-color: #f9f9f9;
+        background-color: #0a1429;
+    }
+    .stMarkdown table tr:nth-child(odd) {
+        background-color: #0f1a32;
     }
     
     /* Code block styling */
@@ -125,6 +144,11 @@ defaults = {
     "file_name": None,
     "file_signature": None,
     "selected_model": "gemini-3-flash-preview",
+    "dashboard_result": None,
+    "dashboard_thinking": "",
+    "dashboard_code": "",
+    "dashboard_error": "",
+    "show_dashboard": False,
 }
 for key, val in defaults.items():
     if key not in st.session_state:
@@ -212,6 +236,11 @@ with st.sidebar:
                 st.session_state.file_signature = parsed_signature
                 st.session_state.chat_history = []
                 st.session_state.gemini_history = []
+                st.session_state.dashboard_result = None
+                st.session_state.dashboard_thinking = ""
+                st.session_state.dashboard_code = ""
+                st.session_state.dashboard_error = ""
+                st.session_state.show_dashboard = False
 
             st.success(f"Loaded **{st.session_state.file_name}**")
             st.markdown(
@@ -225,6 +254,11 @@ with st.sidebar:
             st.session_state.file_signature = None
             st.session_state.chat_history = []
             st.session_state.gemini_history = []
+            st.session_state.dashboard_result = None
+            st.session_state.dashboard_thinking = ""
+            st.session_state.dashboard_code = ""
+            st.session_state.dashboard_error = ""
+            st.session_state.show_dashboard = False
             st.error(f"Could not read the uploaded file: {exc}")
 
     st.divider()
@@ -236,6 +270,11 @@ with st.sidebar:
                 st.session_state.working_df = st.session_state.original_df.copy()
                 st.session_state.chat_history = []
                 st.session_state.gemini_history = []
+                st.session_state.dashboard_result = None
+                st.session_state.dashboard_thinking = ""
+                st.session_state.dashboard_code = ""
+                st.session_state.dashboard_error = ""
+                st.session_state.show_dashboard = False
                 st.rerun()
     with col2:
         if st.session_state.working_df is not None:
@@ -250,6 +289,67 @@ with st.sidebar:
             )
 
     st.divider()
+    
+    # Auto-analyze button
+    if st.session_state.working_df is not None:
+        if st.button("🚀 Auto-Analyze Data", use_container_width=True):
+            st.session_state.dashboard_result = None
+            st.session_state.dashboard_thinking = ""
+            st.session_state.dashboard_code = ""
+            st.session_state.dashboard_error = ""
+            st.session_state.show_dashboard = False
+            if not api_key:
+                st.error("Please enter your Gemini API key in the sidebar.")
+            else:
+                with st.spinner("✨ Letting the model analyze the first 5 rows and build a dashboard..."):
+                    try:
+                        thinking, code = ask_gemini_for_dashboard(
+                            df=st.session_state.working_df,
+                            api_key=api_key,
+                            model_name=st.session_state.selected_model,
+                        )
+                        if not code.strip():
+                            raise ValueError("Model returned empty dashboard code.")
+
+                        result = execute_in_sandbox(code, st.session_state.working_df)
+
+                        # One automatic repair pass if the first attempt fails.
+                        if not result.success:
+                            repaired_thinking, repaired_code = ask_gemini_for_dashboard(
+                                df=st.session_state.working_df,
+                                api_key=api_key,
+                                model_name=st.session_state.selected_model,
+                                error_feedback=result.error or "Unknown execution error",
+                            )
+                            if repaired_code.strip():
+                                thinking = repaired_thinking or thinking
+                                code = repaired_code
+                                result = execute_in_sandbox(code, st.session_state.working_df)
+
+                    except Exception as exc:
+                        st.session_state.dashboard_error = f"Dashboard generation failed: {exc}"
+                    else:
+                        if result.success:
+                            if not result.figures_plotly and not result.figures_matplotlib:
+                                st.session_state.dashboard_error = (
+                                    "Dashboard code executed but no charts were produced. "
+                                    "Try a different model or click Auto-Analyze again."
+                                )
+                            else:
+                                st.session_state.dashboard_result = result
+                                st.session_state.dashboard_thinking = thinking
+                                st.session_state.dashboard_code = code
+                                st.session_state.show_dashboard = True
+                        else:
+                            st.session_state.dashboard_error = (
+                                result.error or "Dashboard generation failed."
+                            )
+
+                if st.session_state.show_dashboard:
+                    st.rerun()
+    
+    st.divider()
+    
     st.markdown(
         "**Example prompts:**\n"
         "- Add a column 'Total' that sums Price and Tax\n"
@@ -273,6 +373,43 @@ _data_changed = (
 )
 with st.expander("📋 Current Data Preview", expanded=_data_changed):
     st.dataframe(st.session_state.working_df, use_container_width=True, height=350)
+
+# ── Dashboard Display ────────────────────────────────────────────────────────
+if st.session_state.show_dashboard and st.session_state.dashboard_result:
+    dashboard = st.session_state.dashboard_result
+    
+    st.markdown("## 📊 Auto-Generated Dashboard")
+    st.markdown("---")
+    
+    if st.session_state.dashboard_thinking:
+        with st.expander("💭 Dashboard Reasoning", expanded=False):
+            render_enhanced_markdown(st.session_state.dashboard_thinking)
+
+    if dashboard.stdout:
+        render_enhanced_markdown(dashboard.stdout)
+
+    if dashboard.figures_plotly:
+        cols = st.columns(2)
+        for idx, fig in enumerate(dashboard.figures_plotly):
+            with cols[idx % 2]:
+                st.plotly_chart(fig, use_container_width=True)
+
+    if dashboard.figures_matplotlib:
+        cols = st.columns(2)
+        for idx, fig in enumerate(dashboard.figures_matplotlib):
+            with cols[idx % 2]:
+                st.pyplot(fig)
+
+    with st.expander("🔍 Dashboard Code", expanded=False):
+        st.code(st.session_state.dashboard_code, language="python")
+    
+    st.markdown("---")
+    if st.button("❌ Close Dashboard", use_container_width=True):
+        st.session_state.show_dashboard = False
+        st.rerun()
+
+if st.session_state.dashboard_error:
+    st.error(st.session_state.dashboard_error)
 
 # ── Chat display ─────────────────────────────────────────────────────────────
 for msg in st.session_state.chat_history:

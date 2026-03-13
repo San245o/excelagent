@@ -1,7 +1,7 @@
 """
 Gemini AI agent module.
 Sends the user's natural-language request together with the DataFrame schema
-to Google Gemini (gemini-2.0-flash) and returns executable Python code.
+to Google Gemini and returns executable Python code.
 """
 
 import asyncio
@@ -81,6 +81,42 @@ Your reasoning about what to do, which columns to use, and your approach.
 """
 
 
+AUTO_DASHBOARD_PROMPT = """\
+You are designing a polished exploratory analytics dashboard for a Streamlit app.
+The uploaded dataset is already available as a pandas DataFrame called `df`.
+
+Your job:
+1. First reason about the dataset from the schema and the first 5 rows.
+2. Choose a dashboard layout with multiple complementary Plotly charts.
+3. Create a concise narrative summary using print() in markdown.
+4. Generate several Plotly figures that look intentional and useful for this dataset.
+
+Requirements:
+- Output reasoning inside <thinking> tags.
+- Output Python code inside <code> tags.
+- Use ONLY exact column names from the provided schema.
+- Read the first 5 rows conceptually from the prompt context; do not read files.
+- Do not mutate `df` unless a derived helper dataframe is needed.
+- Prefer Plotly figures stored in distinct variables such as `fig_overview`, `fig_trend`, `fig_breakdown`, `fig_relationship`, `fig_distribution`.
+- Create between 3 and 6 charts when possible.
+- Use a mix of chart types when appropriate: bar, line, scatter, box, histogram, heatmap.
+- If you use `size=` in `px.scatter`, ensure the size values are numeric, non-negative, and have no NaN values (fill missing values first).
+- Always give charts strong titles and readable axis labels.
+- If the dataset has only limited numeric structure, still produce the best possible categorical/profile dashboard.
+- Do not use Streamlit APIs.
+- Do not import pandas, plotly, or matplotlib; they are already available as `pd`, `px`, `go`, and `plt`.
+
+RESPONSE FORMAT:
+<thinking>
+Explain what the first 5 rows suggest, what columns seem important, and why the selected dashboard is a good fit.
+</thinking>
+
+<code>
+# valid Python only
+</code>
+"""
+
+
 def build_schema_description(df: pd.DataFrame) -> str:
     """Return a compact text description of the DataFrame schema."""
     lines = [f"Shape: {df.shape[0]} rows × {df.shape[1]} columns", ""]
@@ -94,7 +130,7 @@ def build_schema_description(df: pd.DataFrame) -> str:
             f"sample={sample_vals})"
         )
     lines.append("")
-    lines.append(f"First 3 rows:\n{df.head(3).to_string()}")
+    lines.append(f"First 5 rows:\n{df.head(5).to_string()}")
     return "\n".join(lines)
 
 
@@ -172,6 +208,70 @@ def ask_gemini(
         code = response_text
     
     # Strip markdown code fences if present
+    if code.startswith("```"):
+        lines = code.split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        code = "\n".join(lines)
+
+    return thinking, code
+
+
+def ask_gemini_for_dashboard(
+    df: pd.DataFrame,
+    api_key: str,
+    model_name: str = "gemini-3-flash-preview",
+    error_feedback: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Generate reasoning and Python code for an automatic dashboard."""
+    _ensure_event_loop()
+    client = genai.Client(api_key=api_key)
+
+    schema_text = build_schema_description(df)
+    user_message = (
+        "## Current DataFrame\n"
+        f"{schema_text}\n\n"
+        "## Task\n"
+        "Analyze this dataset automatically and build the best dashboard you can. "
+        "Use the first 5 rows and schema to infer the most useful visual story."
+    )
+
+    if error_feedback:
+        user_message += (
+            "\n\n## Previous Attempt Failed\n"
+            f"{error_feedback}\n\n"
+            "Please fix the dashboard code so it runs successfully and still produces"
+            " multiple high-quality charts."
+        )
+
+    response = client.models.generate_content(
+        model=model_name,
+        contents=[{"role": "user", "parts": [{"text": user_message}]}],
+        config=types.GenerateContentConfig(
+            system_instruction=AUTO_DASHBOARD_PROMPT,
+            temperature=0.2,
+            max_output_tokens=3072,
+        ),
+    )
+
+    response_text = response.text.strip()
+    thinking = ""
+    code = ""
+
+    if "<thinking>" in response_text and "</thinking>" in response_text:
+        start = response_text.index("<thinking>") + len("<thinking>")
+        end = response_text.index("</thinking>")
+        thinking = response_text[start:end].strip()
+
+    if "<code>" in response_text and "</code>" in response_text:
+        start = response_text.index("<code>") + len("<code>")
+        end = response_text.index("</code>")
+        code = response_text[start:end].strip()
+    else:
+        code = response_text
+
     if code.startswith("```"):
         lines = code.split("\n")
         if lines[0].startswith("```"):
