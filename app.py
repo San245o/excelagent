@@ -19,6 +19,7 @@ except ModuleNotFoundError:
 
 from agent import ask_gemini, ask_gemini_for_dashboard, list_gemini_models
 from sandbox import execute_in_sandbox
+from formatting import create_styled_dataframe, highlight_changes
 
 load_dotenv()
 
@@ -59,15 +60,15 @@ st.markdown(
     <style>
     /* Chat messages */
     .stChatMessage { max-width: 100%; }
-    
+
     /* Dataframe styling */
     .dataframe-container { border: 1px solid #e0e0e0; border-radius: 8px;
         padding: 8px; margin: 8px 0; }
-    
+
     /* Expander styling */
     div[data-testid="stExpander"] details summary p {
         font-weight: 600; font-size: 0.9rem; }
-    
+
     /* Improved markdown tables */
     .stMarkdown table {
         border-collapse: collapse;
@@ -77,38 +78,47 @@ st.markdown(
         border: 1px solid #2c4268;
         border-radius: 8px;
         overflow: hidden;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
     }
     .stMarkdown table th {
         background-color: #11203d;
         color: #f5f9ff;
-        padding: 10px 12px;
+        padding: 12px 14px;
         text-align: left;
         border: 1px solid #2c4268;
         font-weight: 600;
         vertical-align: top;
+        font-size: 0.95rem;
     }
     .stMarkdown table td {
         color: #dbe8ff;
-        padding: 10px 12px;
+        padding: 10px 14px;
         border: 1px solid #2c4268;
         vertical-align: top;
         white-space: normal;
         word-break: break-word;
-        line-height: 1.4;
+        line-height: 1.5;
+        font-size: 0.9rem;
     }
+    /* Row highlighting with alternating colors */
     .stMarkdown table tr:nth-child(even) {
         background-color: #0a1429;
     }
     .stMarkdown table tr:nth-child(odd) {
         background-color: #0f1a32;
     }
-    
+    /* Hover effect for rows */
+    .stMarkdown table tbody tr:hover {
+        background-color: #1a2845 !important;
+        transition: background-color 0.2s ease;
+    }
+
     /* Code block styling */
     .stCodeBlock {
         border-radius: 6px;
         margin: 8px 0;
     }
-    
+
     /* Markdown lists */
     .stMarkdown ul {
         margin-left: 20px;
@@ -118,17 +128,26 @@ st.markdown(
         margin-left: 20px;
         line-height: 1.8;
     }
-    
+    .stMarkdown li {
+        margin-bottom: 4px;
+    }
+
     /* Headings */
     .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
         margin-top: 20px;
         margin-bottom: 12px;
     }
-    
+
     /* Bold and italic */
     .stMarkdown strong {
         font-weight: 600;
         color: #1f77b4;
+    }
+
+    /* Enhanced column name display */
+    .stDataFrame [data-testid="column-header"] {
+        font-weight: 600;
+        background-color: #f0f2f6;
     }
     </style>
     """,
@@ -372,7 +391,8 @@ _data_changed = (
     and st.session_state.chat_history[-1].get("data_changed", False)
 )
 with st.expander("📋 Current Data Preview", expanded=_data_changed):
-    st.dataframe(st.session_state.working_df, use_container_width=True, height=350)
+    # Use enhanced formatting for better display
+    create_styled_dataframe(st.session_state.working_df, height=350)
 
 # ── Dashboard Display ────────────────────────────────────────────────────────
 if st.session_state.show_dashboard and st.session_state.dashboard_result:
@@ -434,7 +454,13 @@ for msg in st.session_state.chat_history:
         # Show data snapshot after modification
         if msg.get("data_snapshot") is not None:
             with st.expander("📊 Data After Change (first 5 rows)", expanded=True):
-                st.dataframe(msg["data_snapshot"], use_container_width=True)
+                # Highlight changed columns if present
+                highlight_cols = set(msg.get("changed_cols", []))
+                create_styled_dataframe(
+                    msg["data_snapshot"],
+                    highlight_cols=highlight_cols,
+                    height=250,
+                )
 
         # Show matplotlib figures
         for fig in msg.get("figures_matplotlib", []):
@@ -575,9 +601,16 @@ if prompt := st.chat_input("Ask me to transform or visualize your data..."):
             # Show data snapshot for data modifications
             if data_was_changed:
                 with st.expander("📊 Data After Change (first 5 rows)", expanded=True):
-                    st.dataframe(new_df.head(5), use_container_width=True)
+                    # Highlight changed/added columns
+                    highlight_cols = added_cols.union(set(changed_cols))
+                    create_styled_dataframe(
+                        new_df.head(5),
+                        highlight_cols=highlight_cols,
+                        height=250,
+                    )
                 assistant_msg["data_snapshot"] = new_df.head(5)
                 assistant_msg["data_changed"] = True
+                assistant_msg["changed_cols"] = changed_cols
 
             # Show figures
             for fig in result.figures_matplotlib:
